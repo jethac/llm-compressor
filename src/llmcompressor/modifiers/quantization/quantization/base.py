@@ -67,21 +67,20 @@ class QuantizationModifier(Modifier, QuantizationMixin):
 
         return True
 
-    def on_calibration_start(self, state: State, event: Event, **kwargs):
+    def on_calibration_epoch_start(self, state: State, event: Event, **kwargs):
         """
         Begin calibrating activations.
         """
         QuantizationMixin.start_calibration(self, state.model)
 
-    def on_sequential_epoch_end(
-        self, state: State, event: Event, modules: list[torch.nn.Module], **kwargs
-    ):
-        modules = [module for module in modules if is_module_quantized(module)]
+    def on_sequential_epoch_end(self, state: State, event: Event, **kwargs):
+        parents = kwargs.get("modules", [])
+        modules = get_modules(parents)
         self.sync_obs_act_stats(modules)
         observe(modules, "weight")
         update_qparams(modules, ACTIVATION_OBS + ("weight",), not is_src())
 
-    def on_calibration_end(self, state: State, event: Event, **kwargs):
+    def on_calibration_epoch_end(self, state: State, event: Event, **kwargs):
         """
         Finish calibrating by removing observers and calibration hooks
         """

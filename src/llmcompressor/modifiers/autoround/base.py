@@ -213,7 +213,7 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
             self._all_module_input[module._tmp_name] = []
         self._all_module_input[module._tmp_name].append((args, kwargs))
 
-    def on_calibration_start(self, state: State, event: Event, **kwargs):
+    def on_calibration_epoch_start(self, state: State, event: Event, **kwargs):
         # register quantization calibration hooks
         # assume quantization has been initialized by this modifier or one before it
         self.start_calibration(state.model)
@@ -224,10 +224,8 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     module, self.input_capture_hook, "forward_pre", with_kwargs=True
                 )
 
-    def on_sequential_epoch_end(
-        self, state: State, event: Event, modules: list[torch.nn.Module], **kwargs
-    ):
-        modules = [module for module in modules if is_module_quantized(module)]
+    def on_sequential_epoch_end(self, state: State, event: Event, **kwargs):
+        modules = kwargs.pop("modules", None)
         self.apply_autoround(state, modules)
         self.post_autoround_cleanup()
 
