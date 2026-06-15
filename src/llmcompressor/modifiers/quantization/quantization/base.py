@@ -18,7 +18,7 @@ from llmcompressor.observers import ACTIVATION_OBS
 
 __all__ = ["QuantizationModifier"]
 
-_WEIGHT_Q_PARAMS = ["weight", "weight_scale", "weight_zero_point"]
+_WEIGHT_Q_PARAMS = ["weight_scale", "weight_zero_point", "weight_global_scale"]
 
 
 class QuantizationModifier(Modifier, QuantizationMixin):
@@ -105,6 +105,7 @@ class QuantizationModifier(Modifier, QuantizationMixin):
 
         observe(rank_to_modules[rank], "weight")
         update_qparams(rank_to_modules[rank], "weight")  # update offload and onload
+        dist.barrier()  # wait for async offload updates to finish
         self._broadcast_qparam_onloads(module_list, module_to_rank)
 
     def on_calibration_end(self, state: State, event: Event, **kwargs):
@@ -122,6 +123,10 @@ class QuantizationModifier(Modifier, QuantizationMixin):
         for module in module_list:
             for qparam_name in _WEIGHT_Q_PARAMS:
                 if (qparam := getattr(module, qparam_name, None)) is not None:
-                    dist.broadcast(qparam, src=module_to_rank[module])
+                    pending_comms.append(
+                        dist.broadcast(
+                            qparam, src=module_to_rank[module], async_op=True
+                        )
+                    )
 
         wait_for_comms(pending_comms)
