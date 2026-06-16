@@ -3,6 +3,7 @@ from itertools import product
 from typing import Any
 
 import torch
+import tqdm
 from compressed_tensors.quantization import (
     DynamicType,
     QuantizationArgs,
@@ -86,6 +87,7 @@ def initialize_observer(
 def observe(
     module: Module | Iterable[Module],
     base_name: str,
+    show_progress: bool = False,
 ):
     """
     Run observers to accumulate statistics on modules.
@@ -93,9 +95,12 @@ def observe(
 
     :param module: module or iterable of modules with observer attributes
     :param base_name: substring used to fetch the observer and value to observe
+    :param show_progress: Whether to show progress for multiple modules
     """
     if isinstance(module, Iterable):
-        for m in module:
+        disable = not show_progress
+        desc = "Observing weights"
+        for m in tqdm.tqdm(list(module), disable=disable, desc=desc):
             observe(m, base_name)
         return
 
@@ -110,6 +115,7 @@ def update_qparams(
     module: Module | Iterable[Module],
     base_name: str | Iterable[str],
     only_update_onload: bool = False,
+    show_progress: bool = False,
 ):
     """
     Compute quantization parameters from observer statistics and store on module.
@@ -121,15 +127,20 @@ def update_qparams(
     :param module: torch.nn.Module with attached observer (or iterable of modules)
     :param base_name: substring used to fetch the observer, scales, and zp.
         Can be a string or iterable of strings.
-    :only_update_onload: option to only update the onloaded value, useful
+    :param only_update_onload: option to only update the onloaded value, useful
         when we want to do a temporary update or in DDP situations where
         we want only want one rank to update the offload+onload to avoid
         multiple writes to the offload (rest just update onload)
+    :param show_progress: Whether to show progress for multiple modules
     """
     if isinstance(module, Iterable) or not isinstance(base_name, str):
         modules = [module] if not isinstance(module, Iterable) else module
         base_names = [base_name] if isinstance(base_name, str) else base_name
-        for m, b in product(modules, base_names):
+        disable = not show_progress
+        desc = "Updating quantization parameters"
+        for m, b in tqdm.tqdm(
+            list(product(modules, base_names)), disable=disable, desc=desc
+        ):
             update_qparams(m, b, only_update_onload=only_update_onload)
         return
 

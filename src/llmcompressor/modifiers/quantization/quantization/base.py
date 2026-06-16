@@ -5,6 +5,7 @@ from compressed_tensors.distributed import (
     is_distributed,
     wait_for_comms,
 )
+from compressed_tensors.offload import get_execution_device
 from compressed_tensors.quantization.utils import is_module_quantized
 
 from llmcompressor.core import Event, State
@@ -89,8 +90,8 @@ class QuantizationModifier(Modifier, QuantizationMixin):
 
         ### Not Distributed
         if not is_distributed():
-            observe(modules, "weight")
-            update_qparams(modules, "weight")  # update offload and onload
+            observe(modules, "weight", show_progress=True)
+            update_qparams(modules, "weight", show_progress=True)
             return
 
         ### Distributed
@@ -103,8 +104,8 @@ class QuantizationModifier(Modifier, QuantizationMixin):
             item_weight_fn=lambda mod: mod.weight.numel(),
         )
 
-        observe(rank_to_modules[rank], "weight")
-        update_qparams(rank_to_modules[rank], "weight")  # update offload and onload
+        observe(rank_to_modules[rank], "weight", show_progress=True)
+        update_qparams(rank_to_modules[rank], "weight", show_progress=True)
         dist.barrier()  # wait for async offload updates to finish
         self._broadcast_qparam_onloads(module_list, module_to_rank)
 
@@ -121,12 +122,13 @@ class QuantizationModifier(Modifier, QuantizationMixin):
     ):
         pending_comms = []
         for module in module_list:
-            for qparam_name in _WEIGHT_Q_PARAMS:
-                if (qparam := getattr(module, qparam_name, None)) is not None:
-                    pending_comms.append(
-                        dist.broadcast(
-                            qparam, src=module_to_rank[module], async_op=True
+            if get_execution_device(module) != torch.device("cpu"):
+                for qparam_name in _WEIGHT_Q_PARAMS:
+                    if (qparam := getattr(module, qparam_name, None)) is not None:
+                        pending_comms.append(
+                            dist.broadcast(
+                                qparam, src=module_to_rank[module], async_op=True
+                            )
                         )
-                    )
 
         wait_for_comms(pending_comms)
