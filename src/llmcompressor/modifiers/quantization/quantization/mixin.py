@@ -24,7 +24,7 @@ from compressed_tensors.quantization import (
     preset_name_to_scheme,
 )
 from compressed_tensors.quantization.utils import KV_CACHE_TARGETS
-from compressed_tensors.utils import match_named_modules
+from compressed_tensors.utils import is_match, match_named_modules
 from pydantic import Field, PrivateAttr, field_validator
 from torch.utils.hooks import RemovableHandle
 
@@ -218,6 +218,51 @@ class QuantizationMixin(HooksMixin):
 
         return targets
 
+    def _matched_modules(
+        self, model: torch.nn.Module
+    ) -> Iterator[tuple[str, torch.nn.Module]]:
+        """
+        Yield (name, module) pairs for every module this modifier acts on.
+
+        This is the union of:
+          1. modules matched by `self.resolved_targets` (the regex/class targets,
+             which for kv-cache include the ``KV_CACHE_TARGETS`` name regex), and
+          2. when ``kv_cache_scheme`` is set, every attention module identified by
+             ``is_attention_module`` regardless of its name in the module tree.
+
+        (2) is required because some architectures do not name their attention
+        modules ``self_attn``/``attention`` (e.g. hybrid Mamba/attention models
+        such as Nemotron-H name them ``mixer``), so the name regex in
+        ``KV_CACHE_TARGETS`` misses them. ``apply_quantization_config`` in
+        compressed-tensors already attaches the kv-cache scheme to these modules
+        class-based; this keeps observer/hook/freeze attachment consistent with
+        that so calibration actually produces k_scale/v_scale. Non-attention
+        ``mixer`` modules (Mamba/MLP/MoE) are not matched, since
+        ``is_attention_module`` returns False for them.
+
+        Modules are de-duplicated so that a module matched by both the regex and
+        the attention fallback (e.g. a conventionally named ``self_attn``) is
+        visited exactly once. The attention fallback honors ``self.ignore`` so
+        that attention modules the recipe explicitly ignores (e.g. vision/audio
+        towers on multimodal models) are not pulled back in.
+        """
+        seen: set[int] = set()
+        for name, module in match_named_modules(
+            model, self.resolved_targets, self.ignore
+        ):
+            seen.add(id(module))
+            yield name, module
+
+        if self.resolved_config.kv_cache_scheme is not None:
+            for name, module in model.named_modules():
+                if id(module) in seen:
+                    continue
+                if is_attention_module(module) and not is_match(
+                    name, module, self.ignore
+                ):
+                    seen.add(id(module))
+                    yield name, module
+
     def initialize_quantization(self, model: torch.nn.Module):
         """
         Attach quantization schemes to modules in the model according to
@@ -226,7 +271,7 @@ class QuantizationMixin(HooksMixin):
         :param model: model to attach schemes and observers to
         """
 
-        for _, module in match_named_modules(model, self.resolved_targets, self.ignore):
+        for _, module in self._matched_modules(model):
             reset_quantization_status(module)  # reset any previously applied qconfigs
 
         apply_quantization_config(model, self.resolved_config)
@@ -248,7 +293,7 @@ class QuantizationMixin(HooksMixin):
         if targets_embeddings(model, targets):
             untie_word_embeddings(model)
 
-        for _, module in match_named_modules(model, self.resolved_targets, self.ignore):
+        for _, module in self._matched_modules(model):
             self._initialize_observers(module)
             self._calibration_hooks |= self._initialize_hooks(module)
             apply_calibration_status(module)
@@ -264,7 +309,7 @@ class QuantizationMixin(HooksMixin):
         :param model: model to end calibration for
         """
         self.remove_hooks(self._calibration_hooks)
-        for _, module in match_named_modules(model, self.resolved_targets, self.ignore):
+        for _, module in self._matched_modules(model):
             freeze_module_quantization(module)  # remove observers
 
         model.apply(enable_quantization)  # keep quantization enabled
